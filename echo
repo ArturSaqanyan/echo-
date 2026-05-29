@@ -1,0 +1,132 @@
+#include <iostream>
+#include <cstring>
+#include <unistd.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <netinet/ip_icmp.h>
+
+uint16_t checksum(void* data, int len)
+{
+    uint16_t* ptr = (uint16_t*)data;
+    uint32_t sum = 0;
+
+    while (len > 1)
+    {
+        sum += *ptr++;
+        len -= 2;
+    }
+
+    if (len == 1)
+    {
+        sum += *(uint8_t*)ptr;
+    }
+
+    while (sum >> 16)
+    {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+
+    return (uint16_t)(~sum);
+}
+
+int main(int argc, char* argv[])
+{
+    if (argc != 2)
+    {
+        std::cerr << "Usage: " << argv[0] << " <IPv4>\n";
+        return 1;
+    }
+
+    int sock = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
+
+    if (sock < 0)
+    {
+        perror("socket");
+        return 1;
+    }
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+
+    if (inet_pton(AF_INET, argv[1], &addr.sin_addr) != 1)
+    {
+        std::cerr << "Invalid IPv4 address\n";
+        return 1;
+    }
+
+    icmphdr icmp{};
+    icmp.type = ICMP_ECHO;
+    icmp.code = 0;
+    icmp.un.echo.id = getpid();
+    icmp.un.echo.sequence = 1;
+
+    icmp.checksum = 0;
+    icmp.checksum = checksum(&icmp, sizeof(icmp));
+
+    ssize_t sent = sendto(
+        sock,
+        &icmp,
+        sizeof(icmp),
+        0,
+        (sockaddr*)&addr,
+        sizeof(addr)
+    );
+
+    if (sent < 0)
+    {
+        perror("sendto");
+        return 1;
+    }
+
+    std::cout << " Echo Request sent\n";
+
+    char buffer[1024];
+
+    sockaddr_in reply_addr{};
+    socklen_t reply_len = sizeof(reply_addr);
+
+    ssize_t received = recvfrom(
+        sock,
+        buffer,
+        sizeof(buffer),
+        0,
+        (sockaddr*)&reply_addr,
+        &reply_len
+    );
+
+    if (received < 0)
+    {
+        perror("recvfrom");
+        return 1;
+    }
+
+    iphdr* ip = (iphdr*)buffer;
+    
+    icmphdr* reply =
+        (icmphdr*)(buffer + ip->ihl * 4);
+
+    if (reply->type == ICMP_ECHOREPLY)
+    {
+        char ip_str[INET_ADDRSTRLEN];
+
+        inet_ntop(
+            AF_INET,
+            &reply_addr.sin_addr,
+            ip_str,
+            sizeof(ip_str)
+        );
+
+        std::cout
+            << "Received ICMP Echo Reply from "
+            << ip_str
+            << "\n";
+    }
+    else
+    {
+        std::cout << "Received other ICMP packet\n";
+    }
+
+    close(sock);
+
+    return 0;
+}
